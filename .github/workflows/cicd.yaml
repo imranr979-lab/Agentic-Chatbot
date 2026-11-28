@@ -6,7 +6,6 @@ on:
     paths-ignore: ["README.md"]
   workflow_dispatch:
 
-# Queue deployments instead of cancelling one that is already running
 concurrency:
   group: agentic-chatbot-production
   cancel-in-progress: false
@@ -14,10 +13,10 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  IMAGE_NAME: agentic-chatbot
+
 jobs:
-  # ============================================================
-  # 1. CONTINUOUS INTEGRATION (real lint + tests)
-  # ============================================================
   integration:
     name: Continuous Integration
     runs-on: ubuntu-latest
@@ -49,9 +48,6 @@ jobs:
             echo "No tests found, skipping."
           fi
 
-  # ============================================================
-  # 2. BUILD AND PUSH IMAGE (tagged by commit, built for the right CPU)
-  # ============================================================
   push_to_registry:
     name: Build and Push Docker Image
     needs: integration
@@ -61,9 +57,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # QEMU is needed only when building for a different CPU than the runner.
-      # If your EC2 instance is x86 (amd64), delete this step and the
-      # "platforms" line below.
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 
@@ -83,21 +76,18 @@ jobs:
           platforms: linux/arm64   # use linux/amd64 for x86 EC2
           push: true
           tags: |
-            ${{ secrets.REGISTRY }}/${{ secrets.DOCKER_USERNAME }}/${{ vars.IMAGE_NAME }}:main
-            ${{ secrets.REGISTRY }}/${{ secrets.DOCKER_USERNAME }}/${{ vars.IMAGE_NAME }}:${{ github.sha }}
+            ${{ secrets.DOCKER_USERNAME }}/${{ env.IMAGE_NAME }}:main
+            ${{ secrets.DOCKER_USERNAME }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  # ============================================================
-  # 3. DEPLOY TO EC2 (deploy by commit, roll back on failure)
-  # ============================================================
   continuous_deployment:
     name: Deploy to AWS EC2
     needs: push_to_registry
     runs-on: self-hosted
     timeout-minutes: 15
     env:
-      IMAGE_PATH: ${{ secrets.DOCKER_USERNAME }}/${{ vars.IMAGE_NAME }}
+      IMAGE_PATH: ${{ secrets.DOCKER_USERNAME }}/agentic-chatbot
       IMAGE_TAG: ${{ github.sha }}
     steps:
       - name: Log in to Docker Hub
@@ -128,7 +118,6 @@ jobs:
       - name: Pull image for this commit
         run: docker pull "${IMAGE_PATH}:${IMAGE_TAG}"
 
-      # Keep the old container as a fallback instead of deleting it
       - name: Stop current container and keep it as fallback
         id: swap
         run: |
@@ -189,7 +178,6 @@ jobs:
           docker logs --tail 100 stapp || true
           exit 1
 
-      # Runs only if a step above failed AFTER the old container was stopped
       - name: Roll back to previous container
         if: failure() && steps.swap.outcome == 'success'
         run: |
