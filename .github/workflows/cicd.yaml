@@ -102,9 +102,11 @@ jobs:
           LANGSMITH_ENDPOINT: ${{ secrets.LANGSMITH_ENDPOINT }}
           LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
           LANGSMITH_PROJECT: ${{ secrets.LANGSMITH_PROJECT }}
+          VOYAGE_API_KEY: ${{ secrets.VOYAGE_API_KEY }}
         run: |
           for name in ANTHROPIC_API_KEY TAVILY_API_KEY OPENWEATHER_API_KEY \
-                      LANGSMITH_TRACING LANGSMITH_ENDPOINT LANGSMITH_API_KEY LANGSMITH_PROJECT; do
+                      LANGSMITH_TRACING LANGSMITH_ENDPOINT LANGSMITH_API_KEY LANGSMITH_PROJECT \
+                      VOYAGE_API_KEY; do
             if [ -z "${!name}" ]; then
               echo "$name is missing"
               exit 1
@@ -136,6 +138,7 @@ jobs:
           LANGSMITH_ENDPOINT: ${{ secrets.LANGSMITH_ENDPOINT }}
           LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
           LANGSMITH_PROJECT: ${{ secrets.LANGSMITH_PROJECT }}
+          VOYAGE_API_KEY: ${{ secrets.VOYAGE_API_KEY }}
         run: |
           docker run -d \
             --restart unless-stopped \
@@ -148,6 +151,7 @@ jobs:
             -e LANGSMITH_ENDPOINT \
             -e LANGSMITH_API_KEY \
             -e LANGSMITH_PROJECT \
+            -e VOYAGE_API_KEY \
             "${IMAGE_PATH}:${IMAGE_TAG}"
 
       - name: Verify container is running
