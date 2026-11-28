@@ -83,8 +83,8 @@ jobs:
           platforms: linux/arm64   # use linux/amd64 for x86 EC2
           push: true
           tags: |
-            ${{ secrets.DOCKER_USERNAME }}/${{ vars.IMAGE_NAME }}:main
-            ${{ secrets.DOCKER_USERNAME }}/${{ vars.IMAGE_NAME }}:${{ github.sha }}
+            ${{ secrets.REGISTRY }}/${{ secrets.DOCKER_USERNAME }}/${{ vars.IMAGE_NAME }}:main
+            ${{ secrets.REGISTRY }}/${{ secrets.DOCKER_USERNAME }}/${{ vars.IMAGE_NAME }}:${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -97,7 +97,7 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 15
     env:
-      IMAGE_PATH: ${{ secrets.DOCKER_USERNAME }}/${{ secrets.IMAGE_NAME }}
+      IMAGE_PATH: ${{ secrets.DOCKER_USERNAME }}/${{ vars.IMAGE_NAME }}
       IMAGE_TAG: ${{ github.sha }}
     steps:
       - name: Log in to Docker Hub
