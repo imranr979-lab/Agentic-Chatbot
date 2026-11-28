@@ -1,25 +1,23 @@
-from langgraph.graph import StateGraph, START, END
-from typing import TypedDict, Annotated
-from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
-from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_anthropic import ChatAnthropic
-from dotenv import load_dotenv
-from langgraph.checkpoint.sqlite import SqliteSaver
-from langgraph.graph.message import add_messages
-import sqlite3
-from langgraph.prebuilt import ToolNode, tools_condition
-from langchain_tavily import TavilySearch
-from langchain_core.tools import tool
 import math
-import requests
-from langchain_community.document_loaders import PyPDFLoader
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_google_genai import GoogleGenerativeAIEmbeddings
-from langchain_community.vectorstores import FAISS
-import os 
-from typing import Any
-from langgraph.types import interrupt, Command
+import os
+import sqlite3
+from typing import Annotated, Any, TypedDict
 
+import requests
+from dotenv import load_dotenv
+from langchain_anthropic import ChatAnthropic
+from langchain_community.document_loaders import PyPDFLoader
+from langchain_community.vectorstores import FAISS
+from langchain_core.messages import BaseMessage, SystemMessage
+from langchain_core.tools import tool
+from langchain_google_genai import GoogleGenerativeAIEmbeddings
+from langchain_tavily import TavilySearch
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.graph import START, StateGraph
+from langgraph.graph.message import add_messages
+from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.types import interrupt
 
 load_dotenv()
 
@@ -130,7 +128,7 @@ def calculator(expression: str) -> str:
         return str(result)
 
     except Exception as e:
-        return f"Calculation error: {str(e)}"
+        return f"Calculation error: {e!s}"
 
 
 
