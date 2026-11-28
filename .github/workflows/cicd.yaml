@@ -1,0 +1,217 @@
+name: Streamlit AWS CI/CD
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["README.md"]
+  workflow_dispatch:
+
+# Queue deployments instead of cancelling one that is already running
+concurrency:
+  group: agentic-chatbot-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # ============================================================
+  # 1. CONTINUOUS INTEGRATION (real lint + tests)
+  # ============================================================
+  integration:
+    name: Continuous Integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install ruff pytest
+
+      - name: Lint code
+        run: ruff check .
+
+      - name: Run unit tests
+        run: |
+          if [ -d tests ] || ls test_*.py *_test.py >/dev/null 2>&1; then
+            pytest -q
+          else
+            echo "No tests found, skipping."
+          fi
+
+  # ============================================================
+  # 2. BUILD AND PUSH IMAGE (tagged by commit, built for the right CPU)
+  # ============================================================
+  push_to_registry:
+    name: Build and Push Docker Image
+    needs: integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # QEMU is needed only when building for a different CPU than the runner.
+      # If your EC2 instance is x86 (amd64), delete this step and the
+      # "platforms" line below.
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/arm64   # use linux/amd64 for x86 EC2
+          push: true
+          tags: |
+            ${{ secrets.DOCKER_USERNAME }}/${{ vars.IMAGE_NAME }}:main
+            ${{ secrets.DOCKER_USERNAME }}/${{ vars.IMAGE_NAME }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # ============================================================
+  # 3. DEPLOY TO EC2 (deploy by commit, roll back on failure)
+  # ============================================================
+  continuous_deployment:
+    name: Deploy to AWS EC2
+    needs: push_to_registry
+    runs-on: self-hosted
+    timeout-minutes: 15
+    env:
+      IMAGE_PATH: ${{ secrets.DOCKER_USERNAME }}/${{ vars.IMAGE_NAME }}
+      IMAGE_TAG: ${{ github.sha }}
+    steps:
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
+      - name: Validate application settings
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          OPENWEATHER_API_KEY: ${{ secrets.OPENWEATHER_API_KEY }}
+          LANGSMITH_TRACING: ${{ secrets.LANGSMITH_TRACING }}
+          LANGSMITH_ENDPOINT: ${{ secrets.LANGSMITH_ENDPOINT }}
+          LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
+          LANGSMITH_PROJECT: ${{ secrets.LANGSMITH_PROJECT }}
+        run: |
+          for name in ANTHROPIC_API_KEY TAVILY_API_KEY OPENWEATHER_API_KEY \
+                      LANGSMITH_TRACING LANGSMITH_ENDPOINT LANGSMITH_API_KEY LANGSMITH_PROJECT; do
+            if [ -z "${!name}" ]; then
+              echo "$name is missing"
+              exit 1
+            fi
+          done
+          echo "All required settings are configured."
+
+      - name: Pull image for this commit
+        run: docker pull "${IMAGE_PATH}:${IMAGE_TAG}"
+
+      # Keep the old container as a fallback instead of deleting it
+      - name: Stop current container and keep it as fallback
+        id: swap
+        run: |
+          docker rm -f stapp-previous 2>/dev/null || true
+          if docker ps -a --format '{{.Names}}' | grep -q '^stapp$'; then
+            docker stop stapp
+            docker rename stapp stapp-previous
+            echo "had_previous=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "had_previous=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run Streamlit container
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          OPENWEATHER_API_KEY: ${{ secrets.OPENWEATHER_API_KEY }}
+          LANGSMITH_TRACING: ${{ secrets.LANGSMITH_TRACING }}
+          LANGSMITH_ENDPOINT: ${{ secrets.LANGSMITH_ENDPOINT }}
+          LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
+          LANGSMITH_PROJECT: ${{ secrets.LANGSMITH_PROJECT }}
+        run: |
+          docker run -d \
+            --restart unless-stopped \
+            --name stapp \
+            -p 8501:8501 \
+            -e ANTHROPIC_API_KEY \
+            -e TAVILY_API_KEY \
+            -e OPENWEATHER_API_KEY \
+            -e LANGSMITH_TRACING \
+            -e LANGSMITH_ENDPOINT \
+            -e LANGSMITH_API_KEY \
+            -e LANGSMITH_PROJECT \
+            "${IMAGE_PATH}:${IMAGE_TAG}"
+
+      - name: Verify container is running
+        run: |
+          sleep 10
+          if ! docker ps --filter "name=^stapp$" --filter "status=running" \
+               --format "{{.Names}}" | grep -q "^stapp$"; then
+            echo "The Streamlit container failed to start."
+            docker logs stapp || true
+            exit 1
+          fi
+          echo "The Streamlit container is running."
+
+      - name: Verify Streamlit health endpoint
+        run: |
+          for attempt in $(seq 1 12); do
+            if docker exec stapp python -c "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health')" >/dev/null 2>&1; then
+              echo "Streamlit application is healthy."
+              exit 0
+            fi
+            echo "Waiting for Streamlit to become ready..."
+            sleep 5
+          done
+          echo "Streamlit did not become healthy."
+          docker logs --tail 100 stapp || true
+          exit 1
+
+      # Runs only if a step above failed AFTER the old container was stopped
+      - name: Roll back to previous container
+        if: failure() && steps.swap.outcome == 'success'
+        run: |
+          docker rm -f stapp 2>/dev/null || true
+          if [ "${{ steps.swap.outputs.had_previous }}" = "true" ]; then
+            docker rename stapp-previous stapp
+            docker start stapp
+            echo "Rolled back to the previous container."
+          else
+            echo "No previous container to restore."
+          fi
+
+      - name: Remove previous container after successful deploy
+        if: success()
+        run: docker rm -f stapp-previous 2>/dev/null || true
+
+      - name: Show recent application logs
+        if: always()
+        run: docker logs --tail 50 stapp 2>/dev/null || true
+
+      - name: Clean up
+        if: always()
+        run: |
+          docker image prune -f
+          docker logout
