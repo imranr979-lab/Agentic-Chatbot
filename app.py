@@ -1,22 +1,13 @@
-from middleware import (
-    chatbot,
-    get_all_threads,
-    ingest_rag_document
-)
-
-from langchain_core.messages import (
-    BaseMessage,
-    HumanMessage,
-    AIMessage,
-    ToolMessage
-)
-
-from langgraph.types import Command
+import os
+import tempfile
+import uuid
 
 import streamlit as st
-import uuid
-import tempfile
-import os
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langgraph.types import Command
+
+from middleware import chatbot, get_all_threads, ingest_rag_document
+
 
 def extract_text(content):
     """Return only the visible text from a LangChain message content."""
