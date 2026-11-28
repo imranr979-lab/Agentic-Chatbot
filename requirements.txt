@@ -1,5 +1,6 @@
 langgraph==1.2.0
 langchain-openai==1.2.1
+langchain-anthropic==1.7.13
 python-dotenv==1.2.2
 pydantic==2.10.4
 streamlit==1.58.0
