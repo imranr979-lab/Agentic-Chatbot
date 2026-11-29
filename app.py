@@ -316,7 +316,7 @@ st.set_page_config(
 )
 
 # Display the main application title
-st.title("Agentic Chatbot")
+st.title("Agentic Chatbot Langgraph")
 
 
 # Create message_history when the app runs for the first time
