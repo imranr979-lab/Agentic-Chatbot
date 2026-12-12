@@ -1,6 +1,6 @@
 # Agentic Chatbot
 
-**Agentic Chatbot with Human-in-the-loop, RAG, Evaluation and CI/CD**: a tool-calling chatbot built with LangGraph and Streamlit. Claude decides when to answer directly and when to call a tool: web search, a calculator, stock prices, live weather, and question answering over an uploaded PDF. Stock purchases pause for **human approval** before they run. Conversations are saved per thread, the agent is checked by **offline and online evaluation**, and the app ships through a **GitHub Actions CI/CD pipeline to AWS EC2**.
+**Agentic Chatbot with Human-in-the-loop, RAG, Evaluation and CI/CD**: a tool-calling chatbot built with LangGraph and Streamlit. Agent decides when to answer directly and when to call a tool: web search, a calculator, stock prices, live weather, and question answering over an uploaded PDF. Stock purchases pause for **human approval** before they run. Conversations are saved per thread, the agent is checked by **offline and online evaluation**, and the app ships through a **GitHub Actions CI/CD pipeline to AWS EC2**.
 
 ![Architecture](Architecture/Agentic_Chatbot_Architecture.png)
 
