@@ -8,6 +8,7 @@ Set variables in `.env` locally, or as GitHub secrets for deployment.
 | `TAVILY_API_KEY` | Web search | For search |
 | `OPENWEATHER_API_KEY` | Weather | For weather |
 | `VOYAGE_API_KEY` | PDF embeddings | For PDF Q&A |
+| `ONLINE_EVAL_DB` | Path of the online evaluation trace database (default `evaluation/online_traces.db`) | Optional |
 | `LANGSMITH_TRACING` | `true` enables tracing | Optional |
 | `LANGSMITH_ENDPOINT` | `https://api.smith.langchain.com` | Optional |
 | `LANGSMITH_API_KEY` | LangSmith | Optional |

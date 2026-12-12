@@ -16,7 +16,7 @@ flowchart LR
 ## Jobs
 | Job | Runner | What it does |
 |---|---|---|
-| Continuous Integration | GitHub-hosted | Python 3.11, install dependencies, `ruff check .`, `pytest` if tests exist |
+| Continuous Integration | GitHub-hosted | Python 3.11, install dependencies, `ruff check .`, `pytest` (runs the key-free evaluation tests in `tests/`) |
 | Build and Push Docker Image | GitHub-hosted | Buildx, login to Docker Hub, push `USER/agentic-chatbot:main` and `:<commit SHA>` (GitHub Actions cache) |
 | Deploy to AWS EC2 | self-hosted (the EC2 instance) | Login, validate secrets, pull the commit image, rename the running container `stapp` to `stapp-previous`, run the new one, verify, roll back on failure, prune images |
 
