@@ -14,11 +14,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy requirements first for Docker build caching \
+# Copy requirements first for Docker build caching
 COPY requirements.txt .
 
 # Install Python dependencies
-RUN python -m pip install --upgrade pio && \
+RUN python -m pip install --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt
 
 # Copy the complete project
