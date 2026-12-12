@@ -1,4 +1,3 @@
-import math
 import os
 import sqlite3
 from typing import Annotated, Any, TypedDict
@@ -18,6 +17,8 @@ from langgraph.graph import START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.types import interrupt
+
+from safe_math import safe_eval
 
 load_dotenv()
 
@@ -116,17 +117,7 @@ def calculator(expression: str) -> str:
     """
 
     try:
-        allowed = {
-            "math": math,
-            "abs": abs,
-            "round": round,
-            "min": min,
-            "max": max,
-            "sum": sum
-        }
-
-        result = eval(expression, {"__builtins__": {}}, allowed)
-        return str(result)
+        return str(safe_eval(expression))
 
     except Exception as e:
         return f"Calculation error: {e!s}"
@@ -137,13 +128,21 @@ def calculator(expression: str) -> str:
 @tool
 def get_stock_price(symbol: str) -> dict:
     """
-    Fetch latest stock price for a given symbol (e.g. 'AAPL', 'TSLA') 
-    using Alpha Vantage with API key in the URL.
+    Fetch latest stock price for a given symbol (e.g. 'AAPL', 'TSLA') using Alpha Vantage.
     """
-    url = f"https://www.alphavantage.co/query?function=GLOBAL_QUOTE&symbol={symbol}&apikey=REMOVED-SECRET"
-    r = requests.get(url)
-    return r.json()
-
+    api_key = os.getenv("ALPHAVANTAGE_API_KEY")
+    if not api_key:
+        return {"error": "ALPHAVANTAGE_API_KEY is not set."}
+    try:
+        r = requests.get(
+            "https://www.alphavantage.co/query",
+            params={"function": "GLOBAL_QUOTE", "symbol": symbol, "apikey": api_key},
+            timeout=10,
+        )
+        r.raise_for_status()
+        return r.json()
+    except requests.RequestException as error:
+        return {"error": f"Stock price request failed: {error.__class__.__name__}"}
 
 
 @tool
