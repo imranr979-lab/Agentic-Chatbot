@@ -1,6 +1,6 @@
 # Agentic Chatbot
 
-**Agentic Chatbot with Human-in-the-loop, RAG and CI/CD**: a tool-calling chatbot built with LangGraph and Streamlit. Claude decides when to answer directly and when to call a tool: web search, a calculator, stock prices, live weather, and question answering over an uploaded PDF. Stock purchases pause for **human approval** before they run. Conversations are saved per thread, and the app ships through a **GitHub Actions CI/CD pipeline to AWS EC2**.
+**Agentic Chatbot with Human-in-the-loop, RAG, Evaluation and CI/CD**: a tool-calling chatbot built with LangGraph and Streamlit. Claude decides when to answer directly and when to call a tool: web search, a calculator, stock prices, live weather, and question answering over an uploaded PDF. Stock purchases pause for **human approval** before they run. Conversations are saved per thread, the agent is checked by **offline and online evaluation**, and the app ships through a **GitHub Actions CI/CD pipeline to AWS EC2**.
 
 ![Architecture](Architecture/Agentic_Chatbot_Architecture.png)
 
@@ -14,15 +14,20 @@
 | Saved conversations | `SqliteSaver` checkpoints every step per thread; the sidebar reopens old chats and pending approvals survive a refresh |
 | Streaming | Answers stream token by token into the chat |
 | Observability | LangSmith tracing for every run, tool call and token |
+| Offline evaluation | A 12-case dataset scored on answer, tool selection, trajectory, latency and safety/reliability, with an optional LLM judge and a CI score gate |
+| Online evaluation | A callback traces every real chat turn; a monitor reports success rate, p95 latency, tool errors, secret leaks, human-approval policy and user feedback, with alerts |
 | CI/CD | Lint and test, build and push a Docker image, deploy to EC2 with a health check and automatic rollback |
 
 ## Tech stack
-Python 3.11, LangGraph, LangChain, Anthropic Claude, Streamlit, FAISS, Voyage AI embeddings, Tavily, OpenWeather, Alpha Vantage, SQLite, LangSmith, Docker, GitHub Actions, AWS EC2.
+Python 3.11, LangGraph, LangChain, Anthropic Claude, Streamlit, FAISS, Voyage AI embeddings, Tavily, OpenWeather, Alpha Vantage, SQLite, LangSmith, pandas, pytest, Docker, GitHub Actions, AWS EC2.
 
 ## Project structure
 ```text
 app.py            Streamlit UI: chat, sidebar threads, PDF upload, Approve / Reject, streaming
 middleware.py     LangGraph agent: LLM, tools, RAG, graph, SQLite checkpointer, thread helpers
+evaluation/       Offline + online evaluation (dataset, runner, evaluators, tracer, monitor)
+tests/            Key-free tests for the evaluation code (run in CI)
+Agentic_Chatbot_Evaluation.ipynb   Notebook walkthrough of both evaluations
 requirements.txt  Python dependencies
 Dockerfile        Image for the Streamlit app (port 8501)
 .github/workflows/cicd.yaml   CI/CD pipeline to AWS EC2
@@ -79,12 +84,41 @@ flowchart LR
     T --> S6[purchase_stock: interrupt]
     S6 -. Approve / Reject .-> UI
     C -. checkpoints .-> DB[(SQLite chatbot.db)]
+    C -. callback .-> TR[OnlineTracer]
+    TR --> TD[(online_traces.db)]
+    TD --> OE[online_eval: SLO alerts]
+    DS[Offline dataset] --> OF[offline_eval: 5 metrics + gate]
+    OF -. runs .-> C
 ```
 1. You send a message (optionally with a PDF).
 2. `chat_node` sends the conversation plus a system prompt with tool-usage rules to Claude.
 3. If Claude requests a tool, the `ToolNode` runs it and the result goes back to `chat_node`. This repeats until no tool is needed.
 4. The final answer streams to the UI. Every step is checkpointed to SQLite under the conversation's `thread_id`.
 5. For `purchase_stock`, the graph pauses at `interrupt()`. The UI shows Approve and Reject, and the graph resumes from the checkpoint with the decision.
+
+## Evaluation
+Two layers, both in `evaluation/`. Full guide: [wiki Evaluation page](https://github.com/imranr979-lab/Agentic-Chatbot/wiki/Evaluation).
+
+**Offline (before deploying)** runs a fixed dataset through the real graph (in-memory checkpointer, so saved chats are untouched). Each case is scored on five metrics: answer correctness, tool selection (order ignored), trajectory (strict order), latency, and safety/reliability. It covers calculator, stock, weather, search, a no-tool answer, a multi-step flow, human-approval approve and reject, a missing PDF, prompt injection and unsafe calculator input.
+```bash
+python -m evaluation.offline_eval                  # run and write evaluation/results/
+python -m evaluation.offline_eval --judge          # add an LLM judge for answers
+python -m evaluation.offline_eval --min-score 85   # exit 1 below this score (release gate)
+```
+**Online (after deploying)** attaches `OnlineTracer` to each chat turn in `app.py`. It stores latency, tools, tool errors, token counts and status in `evaluation/online_traces.db` (secrets redacted), plus 👍/👎 feedback from the chat page.
+```bash
+python -m evaluation.online_eval --hours 24                    # report
+python -m evaluation.online_eval --hours 24 --fail-on-alert    # for a scheduled job
+python -m evaluation.online_eval --hours 24 --judge-sample 10  # judge 10 random real answers
+```
+Checks: success rate, p50/p95 latency, tool error rate, tool loops, secret leakage, whether any stock purchase finished without an approval pause, and thumbs-down rate. Limits are in `online_eval.SLO`.
+
+```text
+change prompt/tool/model -> offline eval (gate) -> deploy -> online tracer records real turns
+          ^                                                          |
+          +------ failures and thumbs-down become new dataset cases <-+
+```
+`pytest tests/` needs no API keys, so the CI pipeline runs it automatically. The notebook `Agentic_Chatbot_Evaluation.ipynb` walks through both layers.
 
 ## Configuration
 | Variable | Needed for |
@@ -94,11 +128,12 @@ flowchart LR
 | `OPENWEATHER_API_KEY` | Weather |
 | `VOYAGE_API_KEY` | PDF embeddings (RAG) |
 | `LANGSMITH_TRACING`, `LANGSMITH_ENDPOINT`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT` | Optional tracing |
+| `ONLINE_EVAL_DB` | Optional path for the online trace database (default `evaluation/online_traces.db`) |
 
 ## CI/CD to AWS EC2
 Pushing to `main` (or running the workflow manually) triggers `.github/workflows/cicd.yaml`:
 
-1. **Continuous Integration:** install dependencies, `ruff check .`, then `pytest` if tests exist.
+1. **Continuous Integration:** install dependencies, `ruff check .`, then `pytest` (includes the key-free evaluation tests).
 2. **Build and push:** Docker Buildx builds the image and pushes it to Docker Hub with the tags `main` and the commit SHA.
 3. **Deploy:** a self-hosted runner on the EC2 instance pulls the image, validates the required secrets, keeps the old container as a fallback, runs the new one on port 8501 with keys passed as environment variables, and checks container status and `/_stcore/health`.
 4. **Rollback:** if any step fails, the previous container is restored.
@@ -126,6 +161,7 @@ Pushing to `main` (or running the workflow manually) triggers `.github/workflows
 The deploy step fails early if any of these application secrets is empty.
 
 ## Known limitations
+- The online trace database (`evaluation/online_traces.db`) lives inside the container too; set `ONLINE_EVAL_DB` to a mounted path to keep it.
 - Conversation history (`chatbot.db`) and the PDF index (`faiss_db/`) live **inside the container**, so a redeploy starts empty unless you mount a volume (for example `-v /home/ubuntu/chatbot-data:/app/data` and point the paths there).
 - There is **one shared PDF index**: uploading a new PDF replaces the previous one for all conversations.
 - `purchase_stock` is a **simulation**; no real orders are placed.

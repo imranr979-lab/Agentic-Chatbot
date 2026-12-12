@@ -6,6 +6,7 @@ import streamlit as st
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 
+from evaluation.online_tracer import OnlineTracer, record_feedback
 from middleware import chatbot, get_all_threads, ingest_rag_document
 
 
@@ -203,6 +204,7 @@ def resume_hitl_execution(decision):
             "thread_id": interrupted_thread_id
         },
         "run_name": "hitl_resume_trace",
+        "callbacks": [OnlineTracer(interrupted_thread_id, "(HITL decision: " + str(decision) + ")")],
     }
 
     try:
@@ -443,6 +445,17 @@ for message in st.session_state["message_history"]:
         st.text(message["content"])
 
 
+# ========================= Online evaluation: user feedback =========================
+if st.session_state["message_history"] and st.session_state["message_history"][-1]["role"] == "assistant":
+    up_col, down_col, _ = st.columns([1, 1, 8])
+    if up_col.button("👍", key=f"up_{st.session_state['thread_id']}_{len(st.session_state['message_history'])}"):
+        record_feedback(st.session_state["thread_id"], True)
+        st.toast("Thanks for the feedback")
+    if down_col.button("👎", key=f"down_{st.session_state['thread_id']}_{len(st.session_state['message_history'])}"):
+        record_feedback(st.session_state["thread_id"], False)
+        st.toast("Feedback recorded")
+
+
 # ========================= HITL approval interface =========================
 
 # Get the currently pending approval request
@@ -603,6 +616,7 @@ if user_input:
             "thread_id": st.session_state["thread_id"]
         },
         "run_name": "chat_trace",
+        "callbacks": [OnlineTracer(st.session_state["thread_id"], user_input)],
     }
 
     # Assistant streaming block
