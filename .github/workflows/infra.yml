@@ -1,0 +1,23 @@
+name: infra
+on:
+  pull_request:
+    paths: ["infra/**", "deploy/**", ".github/workflows/infra.yml"]
+  workflow_dispatch:
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with: { terraform_version: "1.9.8" }
+      - name: terraform fmt (advisory)
+        run: terraform -chdir=infra/terraform fmt -check -diff
+        continue-on-error: true
+      - name: terraform validate
+        run: |
+          terraform -chdir=infra/terraform init -backend=false
+          terraform -chdir=infra/terraform validate
+      - name: shellcheck the deploy script
+        run: shellcheck deploy/deploy.sh scripts/purge_secret_from_history.sh
+      - name: deploy script must not contain double curly braces (SSM treats them as parameters)
+        run: "! grep -n '{{' deploy/deploy.sh"

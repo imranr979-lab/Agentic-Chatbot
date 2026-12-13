@@ -1,0 +1,14 @@
+# Secret scanning for CI and pre-commit. Extends the default ruleset.
+title = "agentic-chatbot gitleaks"
+[extend]
+useDefault = true
+
+[[rules]]
+id = "alphavantage-key-in-url"
+description = "Alpha Vantage key passed in a URL (this repo once committed one)"
+regex = '''(?i)alphavantage\.co/query\?[^\s"']*apikey=[A-Z0-9]{12,}'''
+tags = ["key"]
+
+[allowlist]
+description = "Documentation placeholders"
+regexes = ['''(?i)your[_-]?(api[_-]?)?key''', '''<[A-Z_]*KEY>''']

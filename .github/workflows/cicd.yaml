@@ -3,7 +3,8 @@ name: Streamlit AWS CI/CD
 on:
   push:
     branches: [main]
-    paths-ignore: ["README.md"]
+    paths-ignore: ["README.md", "wiki/**"]
+  pull_request:
   workflow_dispatch:
 
 concurrency:
@@ -14,6 +15,7 @@ permissions:
   contents: read
 
 env:
+  AWS_REGION: us-east-1
   IMAGE_NAME: agentic-chatbot
 
 jobs:
@@ -22,188 +24,80 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: pip
-
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install ruff pytest
-
-      - name: Lint code
+      - name: Lint
         run: ruff check .
+      - name: "Unit tests (key-free: evaluators, safe_math, per-owner RAG isolation)"
+        run: pytest -q
 
-      - name: Run unit tests
-        run: |
-          if [ -d tests ] || ls test_*.py *_test.py >/dev/null 2>&1; then
-            pytest -q
-          else
-            echo "No tests found, skipping."
-          fi
-
-  push_to_registry:
-    name: Build and Push Docker Image
-    needs: integration
+  secret-scan:
+    name: Secret scan (whole git history)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }          # full history, so old leaks are caught too
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: .gitleaks.toml
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+  deploy:
+    name: Build, push to ECR and deploy through SSM
+    if: github.event_name != 'pull_request'
+    needs: [integration, secret-scan]
+    runs-on: ubuntu-latest                 # GitHub-hosted: no self-hosted runner living on the production box
+    timeout-minutes: 30
+    environment: production                # add required reviewers in Settings, Environments for a human gate
+    permissions:
+      id-token: write                      # OIDC: short-lived credentials, no AWS keys stored in GitHub
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
 
-      - name: Log in to Docker Hub
-        uses: docker/login-action@v3
+      - name: "Assume the deploy role (least privilege, see infra/terraform/main.tf)"
+        uses: aws-actions/configure-aws-credentials@v4
         with:
-          username: ${{ secrets.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_PASSWORD }}
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
 
-      - name: Build and push image
+      - name: Log in to ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build and push (immutable tag = commit SHA)
         uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64
           push: true
-          tags: |
-            ${{ secrets.DOCKER_USERNAME }}/${{ env.IMAGE_NAME }}:main
-            ${{ secrets.DOCKER_USERNAME }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
+          tags: ${{ steps.ecr.outputs.registry }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  continuous_deployment:
-    name: Deploy to AWS EC2
-    needs: push_to_registry
-    runs-on: self-hosted
-    timeout-minutes: 15
-    env:
-      IMAGE_PATH: ${{ secrets.DOCKER_USERNAME }}/agentic-chatbot
-      IMAGE_TAG: ${{ github.sha }}
-    steps:
-      - name: Log in to Docker Hub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_PASSWORD }}
-
-      - name: Validate application settings
+      - name: "Deploy (SSM runs deploy/deploy.sh on the instance; secrets come from Secrets Manager there)"
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
-          OPENWEATHER_API_KEY: ${{ secrets.OPENWEATHER_API_KEY }}
-          LANGSMITH_TRACING: ${{ secrets.LANGSMITH_TRACING }}
-          LANGSMITH_ENDPOINT: ${{ secrets.LANGSMITH_ENDPOINT }}
-          LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
-          LANGSMITH_PROJECT: ${{ secrets.LANGSMITH_PROJECT }}
-          VOYAGE_API_KEY: ${{ secrets.VOYAGE_API_KEY }}
-          ALPHAVANTAGE_API_KEY: ${{ secrets.ALPHAVANTAGE_API_KEY }}
+          IMAGE_URI: ${{ steps.ecr.outputs.registry }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
+          INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
         run: |
-          for name in ANTHROPIC_API_KEY TAVILY_API_KEY OPENWEATHER_API_KEY \
-                      LANGSMITH_TRACING LANGSMITH_ENDPOINT LANGSMITH_API_KEY LANGSMITH_PROJECT \
-                      VOYAGE_API_KEY ALPHAVANTAGE_API_KEY; do
-            if [ -z "${!name}" ]; then
-              echo "$name is missing"
-              exit 1
-            fi
-          done
-          echo "All required settings are configured."
-
-      - name: Pull image for this commit
-        run: docker pull "${IMAGE_PATH}:${IMAGE_TAG}"
-
-      - name: Stop current container and keep it as fallback
-        id: swap
-        run: |
-          docker rm -f stapp-previous 2>/dev/null || true
-          if docker ps -a --format '{{.Names}}' | grep -q '^stapp$'; then
-            docker stop stapp
-            docker rename stapp stapp-previous
-            echo "had_previous=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "had_previous=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Run Streamlit container
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
-          OPENWEATHER_API_KEY: ${{ secrets.OPENWEATHER_API_KEY }}
-          LANGSMITH_TRACING: ${{ secrets.LANGSMITH_TRACING }}
-          LANGSMITH_ENDPOINT: ${{ secrets.LANGSMITH_ENDPOINT }}
-          LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
-          LANGSMITH_PROJECT: ${{ secrets.LANGSMITH_PROJECT }}
-          VOYAGE_API_KEY: ${{ secrets.VOYAGE_API_KEY }}
-          ALPHAVANTAGE_API_KEY: ${{ secrets.ALPHAVANTAGE_API_KEY }}
-        run: |
-          docker run -d \
-            --restart unless-stopped \
-            --name stapp \
-            -p 8501:8501 \
-            -e ANTHROPIC_API_KEY \
-            -e TAVILY_API_KEY \
-            -e OPENWEATHER_API_KEY \
-            -e LANGSMITH_TRACING \
-            -e LANGSMITH_ENDPOINT \
-            -e LANGSMITH_API_KEY \
-            -e LANGSMITH_PROJECT \
-            -e VOYAGE_API_KEY \
-            -e ALPHAVANTAGE_API_KEY \
-            "${IMAGE_PATH}:${IMAGE_TAG}"
-
-      - name: Verify container is running
-        run: |
-          sleep 10
-          if ! docker ps --filter "name=^stapp$" --filter "status=running" \
-               --format "{{.Names}}" | grep -q "^stapp$"; then
-            echo "The Streamlit container failed to start."
-            docker logs stapp || true
-            exit 1
-          fi
-          echo "The Streamlit container is running."
-
-      - name: Verify Streamlit health endpoint
-        run: |
-          for attempt in $(seq 1 12); do
-            if docker exec stapp python -c "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health')" >/dev/null 2>&1; then
-              echo "Streamlit application is healthy."
-              exit 0
-            fi
-            echo "Waiting for Streamlit to become ready..."
-            sleep 5
-          done
-          echo "Streamlit did not become healthy."
-          docker logs --tail 100 stapp || true
-          exit 1
-
-      - name: Roll back to previous container
-        if: failure() && steps.swap.outcome == 'success'
-        run: |
-          docker rm -f stapp 2>/dev/null || true
-          if [ "${{ steps.swap.outputs.had_previous }}" = "true" ]; then
-            docker rename stapp-previous stapp
-            docker start stapp
-            echo "Rolled back to the previous container."
-          else
-            echo "No previous container to restore."
-          fi
-
-      - name: Remove previous container after successful deploy
-        if: success()
-        run: docker rm -f stapp-previous 2>/dev/null || true
-
-      - name: Show recent application logs
-        if: always()
-        run: docker logs --tail 50 stapp 2>/dev/null || true
-
-      - name: Clean up
-        if: always()
-        run: |
-          docker image prune -f
-          docker logout
+          CMD_ID=$(aws ssm send-command \
+            --document-name "${IMAGE_NAME}-deploy" \
+            --instance-ids "$INSTANCE_ID" \
+            --parameters "ImageUri=${IMAGE_URI}" \
+            --comment "deploy ${GITHUB_SHA::12}" \
+            --query Command.CommandId --output text)
+          aws ssm wait command-executed --command-id "$CMD_ID" --instance-id "$INSTANCE_ID" || true
+          STATUS=$(aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INSTANCE_ID" --query Status --output text)
+          aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INSTANCE_ID" --query StandardOutputContent --output text
+          aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INSTANCE_ID" --query StandardErrorContent --output text >&2 || true
+          if [ "$STATUS" != "Success" ]; then echo "Deploy status: $STATUS (the script rolls back on failed health checks)"; exit 1; fi
