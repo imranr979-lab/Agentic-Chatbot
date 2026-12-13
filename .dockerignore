@@ -5,3 +5,23 @@ venv/
 ENV/
 env.bak/
 venv.bak/
+
+# Secrets and local state must never be baked into an image
+.env
+.env.*
+!.env.example
+.git
+.github
+*.db
+*.sqlite*
+faiss_db/
+data/
+.idea/
+.DS_Store
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+infra/
+deploy/
+docs/
+wiki/

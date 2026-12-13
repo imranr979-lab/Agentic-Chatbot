@@ -1,42 +1,47 @@
 # CI/CD on AWS
 
-Workflow: `.github/workflows/cicd.yaml` (Streamlit AWS CI/CD). Triggers: push to `main` (README-only changes ignored) and manual run. Only one deployment runs at a time.
+Workflow: `.github/workflows/cicd.yaml`. Triggers: push to `main` (README and wiki-only changes ignored), pull requests (CI and secret scan only), and manual run. One deployment at a time.
 
 ```mermaid
 flowchart LR
-    P[Push to main] --> CI[CI: ruff + pytest]
-    CI --> B[Build and push to Docker Hub]
-    B --> D[Self-hosted runner on EC2]
-    D --> R[Run container :8501]
+    P[Push to main] --> CI[ruff + pytest]
+    P --> GL[gitleaks: full history]
+    CI --> B[Build, push to ECR: tag = commit SHA]
+    GL --> B
+    B --> A{production environment approval}
+    A -- OIDC role --> S[SSM Run Command: deploy.sh on the instance]
+    S --> R[Run container :8501, /data mounted]
     R --> H{Health check}
     H -- ok --> OK[Remove old container]
     H -- fail --> RB[Roll back to previous container]
 ```
 
+![Platform architecture](https://raw.githubusercontent.com/imranr979-lab/Agentic-Chatbot/main/Architecture/platform.png)
+
 ## Jobs
 | Job | Runner | What it does |
 |---|---|---|
-| Continuous Integration | GitHub-hosted | Python 3.11, install dependencies, `ruff check .`, `pytest` (runs the key-free evaluation tests in `tests/`) |
-| Build and Push Docker Image | GitHub-hosted | Buildx, login to Docker Hub, push `USER/agentic-chatbot:main` and `:<commit SHA>` (GitHub Actions cache) |
-| Deploy to AWS EC2 | self-hosted (the EC2 instance) | Login, validate secrets, pull the commit image, rename the running container `stapp` to `stapp-previous`, run the new one, verify, roll back on failure, prune images |
+| Continuous Integration | GitHub-hosted | Python 3.11, dependencies, `ruff check .`, `pytest` (evaluation, safe math, per-owner RAG isolation) |
+| Secret scan | GitHub-hosted | gitleaks over the whole history (`.gitleaks.toml` adds a rule for Alpha Vantage URLs) |
+| Build, push and deploy | GitHub-hosted, `production` environment | OIDC role, Buildx build, push `ECR/agentic-chatbot:<sha>` (immutable), `aws ssm send-command` with the document `agentic-chatbot-deploy`, fail the job unless the invocation status is `Success` |
+
+## What changed and why
+| Before | Now | Why |
+|---|---|---|
+| IAM user with `AmazonEC2FullAccess` and long-lived keys in GitHub secrets | GitHub OIDC role scoped to one ECR repo, one SSM document, one instance, only from the `production` environment | Blast radius of a leaked or abused credential |
+| Docker Hub | ECR with immutable tags, scan on push, lifecycle policy | Same-account registry, no registry password in GitHub |
+| Self-hosted runner on the production host | SSM Run Command, GitHub-hosted runner | A runner on the prod box executes any workflow code with host access |
+| Keys passed through GitHub secrets to `docker run -e` | Secrets Manager, read on the instance into a tmpfs env file | Secrets never in the CI log path or SSM command history |
+| State inside the container | Encrypted EBS at `/data` + daily snapshots (14 kept) | Redeploys keep conversations and PDF indexes |
+| Port 8501 open | ALB (HTTPS) only; no SSH; shell via SSM Session Manager | Smaller attack surface |
 
 ## One-time setup
-1. **IAM user** with `AmazonEC2FullAccess`.
-2. **EC2 (Ubuntu)** and install Docker:
-   ```bash
-   curl -fsSL https://get.docker.com -o get-docker.sh
-   sudo sh get-docker.sh
-   sudo usermod -aG docker ubuntu
-   newgrp docker
-   ```
-3. **Security group:** inbound TCP 8501.
-4. **Self-hosted runner:** repo Settings, Actions, Runners, New self-hosted runner (Linux); run the shown commands on the instance.
-5. **Secrets:** `DOCKER_USERNAME`, `DOCKER_PASSWORD` (access token), `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `ANTHROPIC_API_KEY`, `TAVILY_API_KEY`, `OPENWEATHER_API_KEY`, `VOYAGE_API_KEY`, `LANGSMITH_TRACING`, `LANGSMITH_ENDPOINT`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`.
+See the README section "CI/CD to AWS EC2" (Terraform, `put-secret-value`, repository variables `AWS_DEPLOY_ROLE_ARN` and `EC2_INSTANCE_ID`, `production` environment reviewers). Terraform is in `infra/terraform/main.tf`; `infra.yml` runs `terraform validate` and shellcheck on pull requests.
 
 ## Verification and rollback
-After starting the container the job waits 10 seconds, confirms it is running, then polls `http://localhost:8501/_stcore/health` inside the container up to 12 times. On any failure the new container is removed and the previous one is renamed back and restarted.
+`deploy/deploy.sh` starts the new container, then polls `http://localhost:8501/_stcore/health` inside it up to 18 times (5 s apart). On failure it removes the new container, restores the previous one and exits non-zero, so the workflow fails.
 
 ## Operations
-- The app is at `http://<EC2 public IP>:8501`.
-- Logs: `docker logs stapp`.
-- **Data persistence:** `chatbot.db` and `faiss_db/` live in the container filesystem, so each deploy starts clean. To keep them, mount a host folder and point the code paths at it.
+- Logs: `aws ssm start-session --target <instance-id>` then `docker logs stapp`.
+- Data: `/data` (EBS). Restore from a snapshot by creating a volume from it and attaching it with Terraform.
+- **Status:** the Terraform and deploy script are syntax-checked only; apply to a sandbox account first.

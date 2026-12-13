@@ -2,6 +2,11 @@
 
 ![Architecture](https://raw.githubusercontent.com/imranr979-lab/Agentic-Chatbot/main/Architecture/Agentic_Chatbot_Architecture.png)
 
+## Platform and security architecture
+![Platform architecture](https://raw.githubusercontent.com/imranr979-lab/Agentic-Chatbot/main/Architecture/platform.png)
+
+See [CI/CD on AWS](CI-CD-on-AWS) and [Security](Security).
+
 ## Graph (`middleware.py`)
 ```mermaid
 flowchart LR
@@ -16,7 +21,8 @@ flowchart LR
 | `chat_node` | Prepends a system prompt with tool-usage rules, then calls `llm_with_tools` (Claude Haiku 5.5 with the six tools bound) |
 | `tools` | Prebuilt `ToolNode` that executes the requested tool and returns a `ToolMessage` |
 | Routing | `tools_condition` sends the flow to `tools` when the model asked for a tool, otherwise the run ends |
-| Checkpointer | `SqliteSaver` on `chatbot.db`, one thread per conversation |
+| Checkpointer | `SqliteSaver` on `$DATA_DIR/chatbot.db`, one thread per conversation |
+| RAG scope | `rag_scope` in the run config selects the caller's own PDF index |
 
 ## Evaluation layer (`evaluation/`)
 ```mermaid

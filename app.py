@@ -22,6 +22,20 @@ def extract_text(content):
             parts.append(block.get("text", ""))
     return "".join(parts)
 
+# Owner scope for PDF retrieval. A signed-in user (Streamlit OIDC auth) shares their PDFs across their own chats;
+# without sign-in the scope is the chat thread, so one visitor can never retrieve another visitor's PDFs.
+def rag_scope_for(thread_id):
+    try:
+        user = st.user
+        if getattr(user, "is_logged_in", False):
+            ident = getattr(user, "sub", None) or getattr(user, "email", None)
+            if ident:
+                return "user:" + str(ident)
+    except Exception:
+        pass
+    return str(thread_id)
+
+
 # Generate a unique thread ID for each new conversation
 def generate_thread_id():
     return str(uuid.uuid4())
@@ -198,7 +212,8 @@ def resume_hitl_execution(decision):
     # The same thread ID must be used when resuming
     resume_config = {
         "configurable": {
-            "thread_id": interrupted_thread_id
+            "thread_id": interrupted_thread_id,
+            "rag_scope": rag_scope_for(interrupted_thread_id)
         },
         "metadata": {
             "thread_id": interrupted_thread_id
@@ -567,7 +582,8 @@ if submission:
             ):
 
                 ingest_rag_document(
-                    temporary_file_path
+                    temporary_file_path,
+                    rag_scope_for(st.session_state["thread_id"])
                 )
 
             # Display PDF processing confirmation
@@ -610,7 +626,8 @@ if user_input:
     # LangGraph uses this ID to save and retrieve conversation memory
     CONFIG = {
         "configurable": {
-            "thread_id": st.session_state["thread_id"]
+            "thread_id": st.session_state["thread_id"],
+            "rag_scope": rag_scope_for(st.session_state["thread_id"])
         },
         "metadata": {
             "thread_id": st.session_state["thread_id"]
