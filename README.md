@@ -1,8 +1,14 @@
 # Agentic Chatbot
 
-**Agentic Chatbot with Human-in-the-loop, RAG, Evaluation and CI/CD**: a tool-calling chatbot built with LangGraph and Streamlit. Agent decides when to answer directly and when to call a tool: web search, a calculator, stock prices, live weather, and question answering over an uploaded PDF. Stock purchases pause for **human approval** before they run. Conversations are saved per thread, the agent is checked by **offline and online evaluation**, and the app ships through a **GitHub Actions CI/CD pipeline to AWS EC2**.
+**Agentic Chatbot with Human-in-the-loop, RAG, Evaluation and CI/CD**: a tool-calling chatbot built with LangGraph and Streamlit. Agent decides when to answer directly and when to call a tool: web search, a calculator, stock prices, live weather, and question answering over an uploaded PDF. Stock purchases pause for **human approval** before they run. Conversations are saved per thread, the agent is checked by **offline and online evaluation**, and the app ships through a **GitHub Actions CI/CD pipeline (OIDC, ECR, SSM) to AWS EC2**.
 
 ![Architecture](Architecture/Agentic_Chatbot_Architecture.png)
+
+**Platform and security architecture** (CI, OIDC deploy, EC2 + EBS state, per-owner PDF isolation):
+
+![Platform architecture](Architecture/platform.png)
+
+Source: [`Architecture/platform.mmd`](Architecture/platform.mmd).
 
 ## Features
 | Feature | How it works |
@@ -16,15 +22,21 @@
 | Observability | LangSmith tracing for every run, tool call and token |
 | Offline evaluation | A 12-case dataset scored on answer, tool selection, trajectory, latency and safety/reliability, with an optional LLM judge and a CI score gate |
 | Online evaluation | A callback traces every real chat turn; a monitor reports success rate, p95 latency, tool errors, secret leaks, human-approval policy and user feedback, with alerts |
-| CI/CD | Lint and test, build and push a Docker image, deploy to EC2 with a health check and automatic rollback |
+| CI/CD | Lint, test and secret-scan, build and push to ECR, deploy through SSM with a health check and automatic rollback; no stored AWS keys, no self-hosted runner |
+| Per-owner PDFs | Each signed-in user (or, without sign-in, each chat thread) gets its own FAISS index; the owner scope comes from the graph config, never from the model |
 
 ## Tech stack
-Python 3.11, LangGraph, LangChain, Anthropic Claude, Streamlit, FAISS, Voyage AI embeddings, Tavily, OpenWeather, Alpha Vantage, SQLite, LangSmith, pandas, pytest, Docker, GitHub Actions, AWS EC2.
+Python 3.11, LangGraph, LangChain, Anthropic Claude, Streamlit, FAISS, Voyage AI embeddings, Tavily, OpenWeather, Alpha Vantage, SQLite, LangSmith, pandas, pytest, Docker, GitHub Actions, AWS (EC2, EBS, ECR, SSM, Secrets Manager, ALB), Terraform, gitleaks.
 
 ## Project structure
 ```text
 app.py            Streamlit UI: chat, sidebar threads, PDF upload, Approve / Reject, streaming
 middleware.py     LangGraph agent: LLM, tools, RAG, graph, SQLite checkpointer, thread helpers
+rag_store.py      Per-owner PDF index (hashed scope, stamped chunks, isolation tests)
+infra/terraform/  AWS: VPC, ALB, EC2, encrypted EBS + snapshots, ECR, Secrets Manager, SSM deploy document, GitHub OIDC role
+deploy/deploy.sh  Runs on the instance via SSM: secrets from Secrets Manager, volume mount, health check, rollback
+scripts/          purge_secret_from_history.sh (git filter-repo wrapper)
+SECURITY.md       Incident note, controls, residual risks
 evaluation/       Offline + online evaluation (dataset, runner, evaluators, tracer, monitor)
 tests/            Key-free tests for the evaluation code (run in CI)
 Agentic_Chatbot_Evaluation.ipynb   Notebook walkthrough of both evaluations
@@ -128,49 +140,44 @@ change prompt/tool/model -> offline eval (gate) -> deploy -> online tracer recor
 | `OPENWEATHER_API_KEY` | Weather |
 | `VOYAGE_API_KEY` | PDF embeddings (RAG) |
 | `LANGSMITH_TRACING`, `LANGSMITH_ENDPOINT`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT` | Optional tracing |
-| `ONLINE_EVAL_DB` | Optional path for the online trace database (default `evaluation/online_traces.db`) |
+| `DATA_DIR` | Folder for `chatbot.db`, per-owner FAISS indexes (`faiss/`) and traces. Default `.`; the Docker image sets `/app/data` and production mounts an EBS volume there |
+| `ONLINE_EVAL_DB` | Optional path for the online trace database (default `$DATA_DIR/online_traces.db`) |
 
 ## CI/CD to AWS EC2
 Pushing to `main` (or running the workflow manually) triggers `.github/workflows/cicd.yaml`:
 
-1. **Continuous Integration:** install dependencies, `ruff check .`, then `pytest` (includes the key-free evaluation tests).
-2. **Build and push:** Docker Buildx builds the image and pushes it to Docker Hub with the tags `main` and the commit SHA.
-3. **Deploy:** a self-hosted runner on the EC2 instance pulls the image, validates the required secrets, keeps the old container as a fallback, runs the new one on port 8501 with keys passed as environment variables, and checks container status and `/_stcore/health`.
-4. **Rollback:** if any step fails, the previous container is restored.
+1. **Continuous Integration:** `ruff check .`, then `pytest` (key-free evaluation tests, `safe_math`, and the per-owner RAG isolation tests).
+2. **Secret scan:** gitleaks over the **full git history**.
+3. **Build, push, deploy** (GitHub-hosted runner, `production` environment, add required reviewers for a human gate): assume an AWS role by OIDC, build the image, push it to **ECR** with the commit SHA as an immutable tag, then run the SSM document `agentic-chatbot-deploy`, which executes `deploy/deploy.sh` on the instance.
+4. **On the instance:** read secrets from Secrets Manager into a tmpfs env file (never through GitHub or the SSM command line), start the new container with `/data` mounted from the EBS volume, health-check `/_stcore/health`, and **roll back to the previous container** if it is unhealthy.
 
-### Setup
-1. Create an AWS IAM user with `AmazonEC2FullAccess`, and an Ubuntu EC2 instance.
-2. Install Docker on the instance:
+![Platform architecture](Architecture/platform.png)
+
+### Setup (Terraform)
+1. Prerequisites: AWS account, Terraform 1.6+, an ACM certificate for your domain.
+2. `cd infra/terraform && terraform init && terraform plan -var github_repo=OWNER/REPO -var certificate_arn=arn:aws:acm:...` and read the plan. Then `terraform apply`.
+3. Put the application keys in the secret (values never go through Terraform or GitHub):
    ```bash
-   curl -fsSL https://get.docker.com -o get-docker.sh
-   sudo sh get-docker.sh
-   sudo usermod -aG docker ubuntu
-   newgrp docker
+   aws secretsmanager put-secret-value --secret-id agentic-chatbot/env --secret-string file://env.json
+   # env.json: {"ANTHROPIC_API_KEY":"...","TAVILY_API_KEY":"...","OPENWEATHER_API_KEY":"...","VOYAGE_API_KEY":"...","ALPHAVANTAGE_API_KEY":"..."}
    ```
-3. Open inbound TCP **8501** in the instance's security group.
-4. Register the EC2 instance as a self-hosted runner: GitHub repo, Settings, Actions, Runners, New self-hosted runner (Linux).
-5. Add these repository secrets (Settings, Secrets and variables, Actions):
+4. In GitHub, add repository **variables** (not secrets): `AWS_DEPLOY_ROLE_ARN` (Terraform output `gha_role_arn`) and `EC2_INSTANCE_ID` (output `instance_id`). Create the `production` environment and add required reviewers.
+5. Delete the old IAM user and its `AmazonEC2FullAccess` policy, remove the self-hosted runner, and delete the old `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `DOCKER_*` and application GitHub secrets.
 
-| Secret | Value |
-|---|---|
-| `DOCKER_USERNAME`, `DOCKER_PASSWORD` | Docker Hub login (use an access token) |
-| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION` | AWS credentials, for example `us-east-1` |
-| `ANTHROPIC_API_KEY`, `TAVILY_API_KEY`, `OPENWEATHER_API_KEY`, `VOYAGE_API_KEY` | Application keys |
-| `LANGSMITH_TRACING`, `LANGSMITH_ENDPOINT`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT` | Tracing (`true`, `https://api.smith.langchain.com`, your key, project name) |
+The deploy role can only push to one ECR repository, run one SSM document, on one instance, and only from the `production` environment. Reference policy: see `data "aws_iam_policy_document" "gha_perms"` in `infra/terraform/main.tf`.
 
-The deploy step fails early if any of these application secrets is empty.
+**Status:** the Terraform and `deploy.sh` are syntax-checked only (CI runs `terraform validate` and shellcheck); they have not been applied to a real account.
 
 ## Known limitations
-- The online trace database (`evaluation/online_traces.db`) lives inside the container too; set `ONLINE_EVAL_DB` to a mounted path to keep it.
-- Conversation history (`chatbot.db`) and the PDF index (`faiss_db/`) live **inside the container**, so a redeploy starts empty unless you mount a volume (for example `-v /home/ubuntu/chatbot-data:/app/data` and point the paths there).
-- There is **one shared PDF index**: uploading a new PDF replaces the previous one for all conversations.
+- Without Streamlit sign-in the PDF scope is the chat thread, so a PDF uploaded in one chat is not visible in another chat. Configure Streamlit's `[auth]` OIDC provider for per-user scope (see [SECURITY.md](SECURITY.md)).
+- The app itself has no authentication or rate limiting.
 - `purchase_stock` is a **simulation**; no real orders are placed.
-- See the [wiki Troubleshooting page](https://github.com/imranr979-lab/Agentic-Chatbot/wiki/Troubleshooting) for code issues worth fixing before sharing this publicly (a hard-coded stock API key, the calculator's `eval`, and a Dockerfile typo).
+- Single EC2 instance: no high availability; a replaced instance re-attaches the same EBS volume.
 
 ## Security
-- Never commit `.env` or API keys. Keep `.env` in `.gitignore` and `.dockerignore`, and rotate any key that was ever exposed.
-- Use a Docker Hub access token instead of your password.
-- Restrict the EC2 security group to the ports you need.
+See [SECURITY.md](SECURITY.md). Summary:
+- **A real Alpha Vantage key is in git history** (added in `7c84725`, removed in `771f423`). Revoke it; rewriting history is optional and does not undo exposure. `scripts/purge_secret_from_history.sh` does the rewrite.
+- No stored AWS keys (OIDC), least-privilege deploy role, no SSH, no self-hosted runner, secrets in Secrets Manager, `.env` and databases excluded from git and images, non-root container.
 
 ## Documentation
 Full guides are in the [GitHub Wiki](https://github.com/imranr979-lab/Agentic-Chatbot/wiki).

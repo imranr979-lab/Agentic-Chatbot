@@ -1,16 +1,15 @@
 import os
 import sqlite3
+from pathlib import Path
 from typing import Annotated, Any, TypedDict
 
 import requests
 from dotenv import load_dotenv
 from langchain_anthropic import ChatAnthropic
-from langchain_community.document_loaders import PyPDFLoader
-from langchain_community.vectorstores import FAISS
 from langchain_core.messages import BaseMessage, SystemMessage
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 from langchain_tavily import TavilySearch
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_voyageai import VoyageAIEmbeddings
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import START, StateGraph
@@ -18,6 +17,7 @@ from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.types import interrupt
 
+import rag_store
 from safe_math import safe_eval
 
 load_dotenv()
@@ -33,31 +33,20 @@ embeddings = VoyageAIEmbeddings(model="voyage-3.5")  # check Voyage's docs for c
 
 
 
-def ingest_rag_document(file_path):
-    DB_PATH = "faiss_db"
-    loader = PyPDFLoader(file_path)
-    docs = loader.load()
-    splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
-    chunks = splitter.split_documents(docs)
-    vector_store = FAISS.from_documents(chunks, embeddings)
-    vector_store.save_local(DB_PATH)
-    
+# Everything that must survive a container restart lives under DATA_DIR (a mounted volume in production):
+# the LangGraph checkpoint DB, the per-owner FAISS indexes and the online-evaluation traces.
+DATA_DIR = Path(os.getenv("DATA_DIR", "."))
+DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def get_retriever():
-    DB_PATH = "faiss_db"
-    vector_store = FAISS.load_local(
-            folder_path=DB_PATH,
-            embeddings=embeddings,
-            allow_dangerous_deserialization=True
-        )
-    
-    retriever = vector_store.as_retriever(
-        search_type="similarity",
-        search_kwargs={"k": 4}
-    )
+def ingest_rag_document(file_path, scope):
+    """Index a PDF for ONE owner (`scope` = signed-in user id, else the chat thread id). See rag_store.py."""
+    return rag_store.ingest_pdf(file_path, scope, embeddings)
 
-    return retriever
+
+def get_retriever(scope):
+    """Retriever limited to one owner's index; returns an empty result when that owner has no PDF."""
+    return lambda query: rag_store.retrieve(query, scope, embeddings, k=4)
 
 
 
@@ -65,7 +54,7 @@ def get_retriever():
 # rag tool
 
 @tool
-def rag_tool(query: str) -> str:
+def rag_tool(query: str, config: RunnableConfig) -> str:
     """
     Retrieve relevant information from the PDF document.
 
@@ -75,8 +64,12 @@ def rag_tool(query: str) -> str:
     Args:
         query: The question or search query used to retrieve PDF content.
     """
-    retriever = get_retriever()
-    documents = retriever.invoke(query)
+    # The owner scope comes from the graph config (set by app.py), never from the model's arguments,
+    # so the LLM cannot ask for another user's index.
+    scope = (config or {}).get("configurable", {}).get("rag_scope")
+    if not scope:
+        return "No PDF has been uploaded in this conversation, so no document is available to search."
+    documents = get_retriever(scope)(query)
 
     if not documents:
         return "No relevant information was found in the PDF."
@@ -358,7 +351,7 @@ tool_node = ToolNode(tools)
 
 
 # Checkpointer
-conn = sqlite3.connect(database="chatbot.db", check_same_thread=False)
+conn = sqlite3.connect(database=str(DATA_DIR / "chatbot.db"), check_same_thread=False)
 checkpoint = SqliteSaver(conn)
 
 

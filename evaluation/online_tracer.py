@@ -18,7 +18,7 @@ from langchain_core.callbacks import BaseCallbackHandler
 
 from evaluation.evaluators import SECRET_PATTERNS, tool_output_failed
 
-DB_PATH = os.getenv("ONLINE_EVAL_DB", str(Path(__file__).parent / "online_traces.db"))
+DB_PATH = os.getenv("ONLINE_EVAL_DB", str(Path(os.getenv("DATA_DIR") or Path(__file__).parent) / "online_traces.db"))
 _lock = threading.Lock()
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS traces (

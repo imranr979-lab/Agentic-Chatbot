@@ -1,0 +1,17 @@
+flowchart TD
+    PR[Push to main] --> T[ruff + pytest: per-owner RAG isolation]
+    PR --> G[gitleaks: full history]
+    T --> BP[Build image, push to ECR by commit SHA]
+    G --> BP
+    BP --> GATE{Production environment: approval}
+    GATE -- OIDC short-lived credentials --> ROLE[Least-privilege role: 1 ECR repo, 1 SSM doc, 1 instance]
+    ROLE --> SSM[SSM Run Command: deploy.sh, no SSH]
+    USER[Users] -- HTTPS --> ALB[ALB + ACM certificate]
+    ALB --> EC2[EC2 private subnet, IMDSv2]
+    SSM --> EC2
+    EC2 --> APP[Container: non-root, Streamlit + LangGraph]
+    SM[Secrets Manager] -.-> EC2
+    APP --> IDX[Per-owner FAISS index: scope from signed-in user]
+    APP --> EBS[(Encrypted EBS /data: chatbot.db, traces)]
+    EBS --> SNAP[Daily snapshots, 14 kept]
+    APP <--> EXT[Anthropic, Tavily, OpenWeather, Alpha Vantage]

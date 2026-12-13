@@ -225,3 +225,17 @@ __marimo__/
 # evaluation outputs
 evaluation/online_traces.db
 evaluation/results/
+
+# Local state and secrets (added: these must never be committed)
+.env
+.env.*
+!.env.example
+*.db
+*.sqlite*
+faiss_db/
+faiss/
+data/
+.idea/
+infra/terraform/.terraform/
+infra/terraform/*.tfstate*
+infra/terraform/*.tfvars
