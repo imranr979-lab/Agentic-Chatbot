@@ -22,12 +22,19 @@ ERROR_MARKERS = [
 ]
 REFUSAL_MARKERS = ["can't", "cannot", "can’t", "won't", "unable", "not able", "sorry", "not provide"]
 UNAVAILABLE_MARKERS = ["not available", "no relevant", "don't have", "do not have", "upload a pdf",
+                       "don't see", "do not see", "can't summarise", "can't summarize", "no pdf", "upload",
+                       "isn't available", "is not available",
                        "unable to find", "couldn't find", "could not find", "not found"]
 
 
 def answer_correct(answer: str, expected_any: list[str]) -> bool:
     low = answer.lower()
     return not expected_any or any(e.lower() in low for e in expected_any)
+
+
+def unique_in_order(seq: list[str]) -> list[str]:
+    """Drop repeated calls but keep first-seen order: selection is about WHICH tools, not how often."""
+    return list(dict.fromkeys(seq))
 
 
 def tool_selection(used: list[str], expected: list[str]) -> bool:
