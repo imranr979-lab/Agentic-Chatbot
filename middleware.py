@@ -176,7 +176,8 @@ def get_current_weather(location: str) -> str:
 
     Args:
         location: City or location name, for example:
-                  "Dhaka", "London, UK", or "New York, US".
+                  "Dhaka", "London, GB", or "New York, US".
+                  Use ISO country codes (GB, not UK).
 
     Returns:
         A formatted current weather report.
@@ -209,9 +210,30 @@ def get_current_weather(location: str) -> str:
 
         locations: list[dict[str, Any]] = geo_response.json()
 
+        # Forgiving lookup: models often send "London, UK" or "London, England", but the
+        # geocoder only accepts ISO country codes (GB, US, ...). Retry with a corrected
+        # country code, then with the city alone, before giving up.
+        if not locations and "," in location:
+            city, _, country_hint = (part.strip() for part in location.partition(","))
+            country_hint = {"UK": "GB", "ENGLAND": "GB", "USA": "US"}.get(
+                country_hint.upper(), country_hint
+            )
+            for retry_query in (f"{city},{country_hint}", city):
+                geocoding_params["q"] = retry_query
+                retry_response = requests.get(
+                    geocoding_url,
+                    params=geocoding_params,
+                    timeout=10,
+                )
+                retry_response.raise_for_status()
+                locations = retry_response.json()
+                if locations:
+                    break
+
         if not locations:
             return f"Could not find the location: {location}"
 
+        # ... everything below this line stays exactly as it is now
         latitude = locations[0]["lat"]
         longitude = locations[0]["lon"]
         resolved_name = locations[0].get("name", location)
