@@ -233,7 +233,7 @@ def get_current_weather(location: str) -> str:
         if not locations:
             return f"Could not find the location: {location}"
 
-        # ... everything below this line stays exactly as it is now
+
         latitude = locations[0]["lat"]
         longitude = locations[0]["lon"]
         resolved_name = locations[0].get("name", location)

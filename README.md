@@ -176,7 +176,7 @@ The deploy role can only push to one ECR repository, run one SSM document, on on
 
 ## Security
 See [SECURITY.md](SECURITY.md). Summary:
-- **A real Alpha Vantage key is in git history** (added in `7c84725`, removed in `771f423`). Revoke it; rewriting history is optional and does not undo exposure. `scripts/purge_secret_from_history.sh` does the rewrite.
+- **Past incident, history purged (14 Dec 2026):** an Alpha Vantage key was once committed. History was rewritten and a full-history `gitleaks` scan runs in CI. Revoking the old key at the provider is what ends the exposure; see [SECURITY.md](SECURITY.md) for the checklist.
 - No stored AWS keys (OIDC), least-privilege deploy role, no SSH, no self-hosted runner, secrets in Secrets Manager, `.env` and databases excluded from git and images, non-root container.
 
 ## Documentation

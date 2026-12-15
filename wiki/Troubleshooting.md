@@ -21,7 +21,7 @@
 These were listed here as open; the current code and repository fix them:
 | Earlier issue | Status |
 |---|---|
-| Hard-coded Alpha Vantage key in `get_stock_price` | **Code fixed** (reads `ALPHAVANTAGE_API_KEY`, commit `771f423`). The old key is **still in git history (commit `7c84725`): revoke it** (see [SECURITY.md](https://github.com/imranr979-lab/Agentic-Chatbot/blob/main/SECURITY.md)) |
+| Hard-coded Alpha Vantage key in `get_stock_price` | **Fixed**: the code reads `ALPHAVANTAGE_API_KEY`, and the git history was purged on 14 Dec 2026 and verified clean with `gitleaks`. Revoking the old key at the provider is tracked in [SECURITY.md](https://github.com/imranr979-lab/Agentic-Chatbot/blob/main/SECURITY.md) |
 | `eval` in the calculator | **Fixed**: `safe_math.py` uses an `ast` allow-list parser with tests |
 | Dockerfile `pio` typo | **Fixed** (`pip`) |
 | Generated files in git | **Fixed**: `.gitignore` and `.dockerignore` now exclude `.env`, databases, `faiss*/`, `.idea/` (the earlier `.dockerignore` listed only virtualenvs, so `.env` could be copied into an image) |

@@ -1,21 +1,23 @@
 # Security
 
-## Known incident: an Alpha Vantage API key was committed and is still in git history
+## Past incident: an Alpha Vantage API key was committed (history purged 14 Dec 2026)
 
-* The key was added in commit `7c84725` (hard-coded in the `get_stock_price` URL) and removed from the code in `771f423`.
-  Removing it from the latest code does **not** remove it from history, forks, clones, caches or pull-request refs.
+* A key was hard-coded in the `get_stock_price` URL in an early commit and later removed from the code. Removing it from the
+  code did **not** remove it from history, so it was treated as exposed.
+* **History rewrite done (14 Dec 2026):** `scripts/purge_secret_from_history.sh` (git filter-repo) replaced the value in all
+  branches and the rewritten history was force-pushed. Every commit id changed, so the old commit ids in earlier notes no
+  longer exist. Verified afterwards on a fresh clone: no commit contains a literal key after `apikey=`, and a full-history
+  `gitleaks` scan with `.gitleaks.toml` reports no leaks.
+* **Key revoked and replaced at Alpha Vantage: YYYY-MM-DD (owner to fill in).** The rewrite does not undo exposure
+  (forks, clones, caches and pull-request refs may have held the old objects); revoking the key is the step that ends it.
 * The key itself is intentionally not reproduced in this repository or its documentation.
 
-### What to do (in this order)
-1. **Revoke / rotate the key now** at Alpha Vantage and create a new one. Treat the old value as public: this is the
-   only step that actually ends the exposure.
-2. Put the new key only in AWS Secrets Manager (`agentic-chatbot/env`, see `infra/terraform/main.tf`), never in code.
-3. Optional but recommended: rewrite history so scanners and casual readers stop finding it:
-   `scripts/purge_secret_from_history.sh` (uses `git filter-repo`, reads the old key from an environment variable).
-   Force-pushing changes every commit id from the affected point on; collaborators must re-clone, and open PRs and forks
-   may still hold the old objects. Ask GitHub Support to purge cached views if the repository was public.
-4. Keep `gitleaks` on: CI scans the **full history** on every push (`.github/workflows/cicd.yaml`, config `.gitleaks.toml`);
-   `pre-commit install` adds the same check locally.
+### Checklist (status)
+1. [x] History rewritten and force-pushed; fresh clone verified clean.
+2. [ ] Old key revoked at Alpha Vantage, new key stored only in AWS Secrets Manager (`agentic-chatbot/env`, see `infra/terraform/main.tf`).
+3. [x] `gitleaks` runs on the full history in CI (`.github/workflows/cicd.yaml`, config `.gitleaks.toml`) and locally (`pre-commit install`).
+4. [ ] If the repository was ever public, ask GitHub Support to purge cached views of the old commits; delete stale forks, branches and open pull requests.
+5. [ ] Everyone with an old clone deletes it and re-clones; never push from an old clone.
 
 ## Controls in this repository
 | Risk | Control |
