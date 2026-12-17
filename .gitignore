@@ -239,3 +239,7 @@ data/
 infra/terraform/.terraform/
 infra/terraform/*.tfstate*
 infra/terraform/*.tfvars
+
+*.db
+*.db-shm
+*.db-wal
